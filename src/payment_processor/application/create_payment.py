@@ -1,7 +1,6 @@
 """Сценарий атомарного создания платежа и первоначального Outbox-события"""
 
 import logging
-from datetime import UTC
 from uuid import uuid4
 
 from payment_processor.application.contracts import (
@@ -10,6 +9,11 @@ from payment_processor.application.contracts import (
     OutboxInsert,
     PaymentInsert,
 )
+from payment_processor.application.events import (
+    EventType,
+    build_event_envelope,
+    routing_key_for,
+)
 from payment_processor.application.fingerprint import compute_request_fingerprint
 from payment_processor.application.ports import UnitOfWorkFactory
 from payment_processor.domain.entities import Payment, validate_amount
@@ -17,10 +21,6 @@ from payment_processor.domain.errors import IdempotencyConflict
 from payment_processor.domain.policies import created_deduplication_key
 
 logger = logging.getLogger(__name__)
-
-CREATED_EVENT_TYPE = "payment.created"
-CREATED_EVENT_VERSION = 1
-CREATED_ROUTING_KEY = "payments.new"
 
 
 class CreatePayment:
@@ -106,23 +106,20 @@ class CreatePayment:
 def _created_event(payment: Payment) -> OutboxInsert:
     """Собирает первоначальное событие payment.created"""
     event_id = uuid4()
-    occurred_at = payment.created_at.astimezone(UTC).isoformat().replace("+00:00", "Z")
-    payload: dict[str, object] = {
-        "event_id": str(event_id),
-        "event_type": CREATED_EVENT_TYPE,
-        "event_version": CREATED_EVENT_VERSION,
-        "occurred_at": occurred_at,
-        "correlation_id": str(payment.correlation_id),
-        "aggregate_id": str(payment.id),
-        "data": {"payment_id": str(payment.id)},
-    }
+    envelope = build_event_envelope(
+        event_id=event_id,
+        event_type=EventType.PAYMENT_CREATED,
+        occurred_at=payment.created_at,
+        correlation_id=payment.correlation_id,
+        payment_id=payment.id,
+    )
     return OutboxInsert(
         id=event_id,
         aggregate_id=payment.id,
-        event_type=CREATED_EVENT_TYPE,
-        event_version=CREATED_EVENT_VERSION,
-        payload=payload,
-        routing_key=CREATED_ROUTING_KEY,
+        event_type=envelope.event_type.value,
+        event_version=envelope.event_version,
+        payload=envelope.to_payload(),
+        routing_key=routing_key_for(envelope.event_type),
         correlation_id=payment.correlation_id,
         deduplication_key=created_deduplication_key(payment.id),
     )
