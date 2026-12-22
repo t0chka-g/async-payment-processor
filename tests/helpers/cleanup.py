@@ -15,5 +15,9 @@ async def cleanup_database(connection: asyncpg.Connection) -> None:
     if not rows:
         return
 
-    table_list = ", ".join(f'"{row["tablename"]}"' for row in rows)
+    tables = [row["tablename"] for row in rows if row["tablename"] != "alembic_version"]
+    if not tables:
+        return
+
+    table_list = ", ".join(f'"{name}"' for name in tables)
     await connection.execute(f"TRUNCATE {table_list} RESTART IDENTITY CASCADE")

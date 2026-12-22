@@ -9,9 +9,10 @@ from urllib.parse import urlparse
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from payment_processor.domain.policies import MAX_ATTEMPTS as MAX_ATTEMPTS
+
 # Запас на фиксацию результата после внешней операции
 LEASE_PERSIST_MARGIN_SECONDS = 5.0
-MAX_ATTEMPTS = 3
 
 _WEAK_API_KEYS = frozenset(
     {

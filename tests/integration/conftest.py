@@ -6,10 +6,17 @@ from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from testcontainers.community.postgres import PostgresContainer
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import LogMessageWaitStrategy
 from tests.helpers.cleanup import cleanup_database
+
+from payment_processor.infrastructure.persistence.migrate import upgrade_database
+from payment_processor.infrastructure.persistence.session import (
+    create_engine,
+    create_session_factory,
+)
 
 POSTGRES_IMAGE = "postgres:16"
 RABBITMQ_IMAGE = "rabbitmq:4.1-management"
@@ -61,12 +68,50 @@ def rabbitmq_url() -> Iterator[str]:
         container.stop()
 
 
+@pytest.fixture(scope="session")
+def migrated_postgres(postgres_dsn: str) -> str:
+    """Применяет Alembic-миграции к интеграционной базе"""
+    upgrade_database(postgres_dsn)
+    return postgres_dsn
+
+
 @pytest.fixture
-async def postgres_connection(postgres_dsn: str) -> AsyncIterator[asyncpg.Connection]:
+async def postgres_connection(
+    migrated_postgres: str,
+) -> AsyncIterator[asyncpg.Connection]:
     """Открывает соединение PostgreSQL и очищает публичные таблицы после теста"""
-    connection = await asyncpg.connect(postgres_dsn)
+    connection = await asyncpg.connect(migrated_postgres)
     try:
         yield connection
     finally:
         await cleanup_database(connection)
+        await connection.close()
+
+
+@pytest.fixture
+async def db_engine(migrated_postgres: str) -> AsyncIterator[AsyncEngine]:
+    """Создает engine для интеграционных тестов persistence"""
+    engine = create_engine(migrated_postgres)
+    try:
+        yield engine
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def session_factory(
+    db_engine: AsyncEngine,
+) -> async_sessionmaker[AsyncSession]:
+    """Возвращает фабрику сессий поверх тестового engine"""
+    return create_session_factory(db_engine)
+
+
+@pytest.fixture(autouse=True)
+async def cleanup_persistence(migrated_postgres: str) -> AsyncIterator[None]:
+    """Очищает прикладные таблицы после каждого интеграционного теста"""
+    yield
+    connection = await asyncpg.connect(migrated_postgres)
+    try:
+        await cleanup_database(connection)
+    finally:
         await connection.close()
