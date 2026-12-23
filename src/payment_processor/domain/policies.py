@@ -17,6 +17,7 @@ ERROR_GATEWAY_TIMEOUT = "gateway_timeout"
 ERROR_DATABASE_UNAVAILABLE = "database_unavailable"
 ERROR_BROKER_UNAVAILABLE = "broker_unavailable"
 ERROR_WEBHOOK_TIMEOUT = "webhook_timeout"
+ERROR_WEBHOOK_NETWORK = "webhook_network_error"
 ERROR_WEBHOOK_HTTP_408 = "webhook_http_408"
 ERROR_WEBHOOK_HTTP_429 = "webhook_http_429"
 ERROR_WEBHOOK_HTTP_5XX = "webhook_http_5xx"
@@ -32,6 +33,7 @@ _ERROR_CATEGORIES: dict[str, ErrorCategory] = {
     ERROR_DATABASE_UNAVAILABLE: ErrorCategory.TRANSIENT,
     ERROR_BROKER_UNAVAILABLE: ErrorCategory.TRANSIENT,
     ERROR_WEBHOOK_TIMEOUT: ErrorCategory.TRANSIENT,
+    ERROR_WEBHOOK_NETWORK: ErrorCategory.TRANSIENT,
     ERROR_WEBHOOK_HTTP_408: ErrorCategory.TRANSIENT,
     ERROR_WEBHOOK_HTTP_429: ErrorCategory.TRANSIENT,
     ERROR_WEBHOOK_HTTP_5XX: ErrorCategory.TRANSIENT,

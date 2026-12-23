@@ -111,6 +111,63 @@ class ProcessingLease:
 
 
 @dataclass(frozen=True, slots=True)
+class WebhookLease:
+    """Владение webhook-попыткой после атомарного захвата lease"""
+
+    token: UUID
+    generation: int
+    attempts: int
+
+
+class WebhookDisposition(StrEnum):
+    """Исход сценария доставки webhook для решения об ACK"""
+
+    DELIVERED = "delivered"
+    ALREADY_DELIVERED = "already_delivered"
+    EXHAUSTED = "exhausted"
+    FAILED = "failed"
+    RETRY_NOT_DUE = "retry_not_due"
+    ACTIVE_OWNER = "active_owner"
+    NOT_ELIGIBLE = "not_eligible"
+    NOT_TERMINAL = "not_terminal"
+    MISSING = "missing"
+    STALE = "stale"
+
+
+_WEBHOOK_ACKABLE_DISPOSITIONS = frozenset(
+    {
+        WebhookDisposition.DELIVERED,
+        WebhookDisposition.ALREADY_DELIVERED,
+        WebhookDisposition.EXHAUSTED,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookDeliveryResult:
+    """Результат доставки webhook и допустимость подтверждения сообщения"""
+
+    payment_id: UUID
+    disposition: WebhookDisposition
+    webhook_event_id: UUID | None = None
+    error_code: str | None = None
+
+    @property
+    def ack_allowed(self) -> bool:
+        """Показывает, что webhook достиг durable терминального состояния"""
+        return self.disposition in _WEBHOOK_ACKABLE_DISPOSITIONS
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookHttpResult:
+    """Классифицированный исход HTTP-доставки без изменения бизнес-статуса"""
+
+    delivered: bool
+    error_code: str | None = None
+    status_code: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ProcessingResult:
     """Результат сценария процессинга и допустимость подтверждения сообщения"""
 

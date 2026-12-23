@@ -10,6 +10,8 @@ from payment_processor.application.contracts import (
     OutboxInsert,
     PaymentInsert,
     ProcessingLease,
+    WebhookHttpResult,
+    WebhookLease,
 )
 from payment_processor.domain.entities import Payment
 from payment_processor.domain.enums import PaymentStatus
@@ -83,6 +85,46 @@ class PaymentGateway(Protocol):
 
     async def process(self, payment_id: UUID) -> PaymentStatus:
         """Возвращает терминальный исход для payment_id"""
+
+
+class WebhookPayments(Protocol):
+    """Чтение платежа, захват webhook lease и fenced-финализация доставки"""
+
+    async def get_by_id(self, payment_id: UUID) -> Payment | None:
+        """Возвращает платеж по идентификатору"""
+
+    async def current_time(self) -> datetime:
+        """Возвращает авторитетное время PostgreSQL"""
+
+    async def acquire_webhook_lease(
+        self,
+        payment_id: UUID,
+        *,
+        lease_ttl_seconds: float,
+    ) -> WebhookLease | None:
+        """Атомарно получает webhook lease, если операция eligible"""
+
+    async def finalize_webhook_delivery(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+    ) -> bool:
+        """Фиксирует успешную доставку при совпадении fencing"""
+
+
+class WebhookSender(Protocol):
+    """Контролируемая HTTP-доставка webhook вне транзакции"""
+
+    async def send(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str],
+        body: bytes,
+    ) -> WebhookHttpResult:
+        """Отправляет уведомление и возвращает классифицированный исход"""
 
 
 type UnitOfWorkFactory = Callable[[], AbstractAsyncContextManager[UnitOfWork]]

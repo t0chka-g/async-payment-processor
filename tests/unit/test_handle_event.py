@@ -7,6 +7,8 @@ import pytest
 from payment_processor.application.contracts import (
     ProcessingDisposition,
     ProcessingResult,
+    WebhookDeliveryResult,
+    WebhookDisposition,
 )
 from payment_processor.application.events import (
     EventType,
@@ -28,6 +30,18 @@ class ScriptedProcessor:
         self.calls: list[UUID] = []
 
     async def execute(self, payment_id: UUID) -> ProcessingResult:
+        self.calls.append(payment_id)
+        return self.result
+
+
+class ScriptedDeliverer:
+    """Возвращает заранее заданный исход доставки webhook"""
+
+    def __init__(self, result: WebhookDeliveryResult) -> None:
+        self.result = result
+        self.calls: list[UUID] = []
+
+    async def execute(self, payment_id: UUID) -> WebhookDeliveryResult:
         self.calls.append(payment_id)
         return self.result
 
@@ -126,6 +140,84 @@ async def test_webhook_retry_does_not_start_processing() -> None:
     )
     assert result.acknowledge is False
     assert processor.calls == []
+
+
+async def test_webhook_retry_delivers_without_processing() -> None:
+    payment = _payment(webhook_status=WebhookStatus.DELIVERED)
+    processor = ScriptedProcessor(
+        ProcessingResult(
+            payment_id=payment.id,
+            disposition=ProcessingDisposition.COMPLETED,
+        )
+    )
+    deliverer = ScriptedDeliverer(
+        WebhookDeliveryResult(
+            payment_id=payment.id,
+            disposition=WebhookDisposition.ALREADY_DELIVERED,
+            webhook_event_id=payment.webhook_event_id,
+        )
+    )
+    handler = HandlePaymentEvent(
+        processor,  # type: ignore[arg-type]
+        MemoryPayments(payment),  # type: ignore[arg-type]
+        deliverer,  # type: ignore[arg-type]
+    )
+    result = await handler.execute(_raw(payment.id, EventType.WEBHOOK_RETRY))
+    assert result.acknowledge is True
+    assert processor.calls == []
+    assert deliverer.calls == [payment.id]
+
+
+async def test_completed_processing_acks_only_after_webhook_delivery() -> None:
+    payment = _payment(webhook_status=WebhookStatus.PENDING)
+    processor = ScriptedProcessor(
+        ProcessingResult(
+            payment_id=payment.id,
+            disposition=ProcessingDisposition.COMPLETED,
+            status=PaymentStatus.SUCCEEDED,
+        )
+    )
+    deliverer = ScriptedDeliverer(
+        WebhookDeliveryResult(
+            payment_id=payment.id,
+            disposition=WebhookDisposition.DELIVERED,
+            webhook_event_id=payment.webhook_event_id,
+        )
+    )
+    handler = HandlePaymentEvent(
+        processor,  # type: ignore[arg-type]
+        MemoryPayments(payment),  # type: ignore[arg-type]
+        deliverer,  # type: ignore[arg-type]
+    )
+    result = await handler.execute(_raw(payment.id))
+    assert result.acknowledge is True
+    assert deliverer.calls == [payment.id]
+
+
+async def test_failed_webhook_is_not_acknowledged() -> None:
+    payment = _payment(webhook_status=WebhookStatus.PENDING)
+    processor = ScriptedProcessor(
+        ProcessingResult(
+            payment_id=payment.id,
+            disposition=ProcessingDisposition.COMPLETED,
+            status=PaymentStatus.SUCCEEDED,
+        )
+    )
+    deliverer = ScriptedDeliverer(
+        WebhookDeliveryResult(
+            payment_id=payment.id,
+            disposition=WebhookDisposition.FAILED,
+            error_code="webhook_http_5xx",
+        )
+    )
+    handler = HandlePaymentEvent(
+        processor,  # type: ignore[arg-type]
+        MemoryPayments(payment),  # type: ignore[arg-type]
+        deliverer,  # type: ignore[arg-type]
+    )
+    result = await handler.execute(_raw(payment.id))
+    assert result.acknowledge is False
+    assert deliverer.calls == [payment.id]
 
 
 async def test_dead_event_is_not_treated_as_work() -> None:

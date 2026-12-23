@@ -42,6 +42,9 @@ select = ["E", "F", "I", "UP", "B", "ASYNC", "SIM"]
 
 [tool.ruff.lint.per-file-ignores]
 "migrations/versions/*.py" = ["E501"]
+# Сигнатуры httpcore.AsyncNetworkBackend обязаны принимать timeout
+"src/payment_processor/infrastructure/webhook/transport.py" = ["ASYNC109"]
+"tests/unit/test_network_policy.py" = ["ASYNC109"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["payment_processor"]

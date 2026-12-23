@@ -11,6 +11,7 @@ from payment_processor.application.contracts import (
     OutboxInsert,
     PaymentInsert,
     ProcessingLease,
+    WebhookLease,
 )
 from payment_processor.application.ports import OutboxStore, PaymentReader, PaymentStore
 from payment_processor.domain.entities import Payment
@@ -174,4 +175,56 @@ class SqlAlchemyProcessingPayments:
                 generation=generation,
                 result=result,
                 webhook_event_id=webhook_event_id,
+            )
+
+
+class SqlAlchemyWebhookPayments:
+    """Короткие транзакции чтения, lease и fenced-финализации webhook"""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def get_by_id(self, payment_id: UUID) -> Payment | None:
+        """Возвращает платеж по идентификатору"""
+        async with session_scope(self._session_factory) as session:
+            return await PaymentRepository(session).get_by_id(payment_id)
+
+    async def current_time(self) -> datetime:
+        """Возвращает авторитетное время PostgreSQL"""
+        async with session_scope(self._session_factory) as session:
+            return await PaymentRepository(session).current_timestamp()
+
+    async def acquire_webhook_lease(
+        self,
+        payment_id: UUID,
+        *,
+        lease_ttl_seconds: float,
+    ) -> WebhookLease | None:
+        """Фиксирует webhook lease отдельной транзакцией"""
+        async with transaction_scope(self._session_factory) as session:
+            grant = await PaymentRepository(session).acquire_webhook_lease(
+                payment_id,
+                lease_ttl_seconds=lease_ttl_seconds,
+            )
+        if grant is None:
+            return None
+        return WebhookLease(
+            token=grant.token,
+            generation=grant.generation,
+            attempts=grant.attempts,
+        )
+
+    async def finalize_webhook_delivery(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+    ) -> bool:
+        """Фиксирует успешную доставку webhook отдельной транзакцией"""
+        async with transaction_scope(self._session_factory) as session:
+            return await PaymentRepository(session).finalize_webhook_delivery(
+                payment_id,
+                token=token,
+                generation=generation,
             )

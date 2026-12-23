@@ -18,6 +18,7 @@ from payment_processor.domain.policies import (
     ERROR_UNSUPPORTED_EVENT_VERSION,
     ERROR_WEBHOOK_HTTP_3XX,
     ERROR_WEBHOOK_HTTP_4XX,
+    ERROR_WEBHOOK_NETWORK,
     ERROR_WEBHOOK_TIMEOUT,
     MAX_ATTEMPTS,
     classify_error,
@@ -97,6 +98,11 @@ def test_attempt_budget_policy() -> None:
 )
 def test_error_classification(code: str, category: ErrorCategory) -> None:
     assert classify_error(code) is category
+
+
+def test_webhook_network_error_is_transient() -> None:
+    assert classify_error(ERROR_WEBHOOK_NETWORK) is ErrorCategory.TRANSIENT
+    assert classify_error(ERROR_WEBHOOK_TIMEOUT) is ErrorCategory.TRANSIENT
 
 
 def test_unknown_error_code_is_rejected() -> None:
