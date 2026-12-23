@@ -52,9 +52,28 @@ def publisher_channel() -> Channel:
     return Channel(publisher_confirms=True, on_return_raises=True)
 
 
-def create_rabbit_broker(rabbitmq_url: str) -> RabbitBroker:
+def consumer_channel(prefetch: int) -> Channel:
+    """Возвращает канал consumer с ограниченным prefetch"""
+    if prefetch < 1:
+        raise ValueError("prefetch must be >= 1")
+    return Channel(
+        prefetch_count=prefetch,
+        publisher_confirms=True,
+        on_return_raises=True,
+    )
+
+
+def create_rabbit_broker(
+    rabbitmq_url: str,
+    *,
+    graceful_timeout: float | None = 15.0,
+) -> RabbitBroker:
     """Создает FastStream broker с безопасными publisher-настройками"""
-    return RabbitBroker(rabbitmq_url, default_channel=publisher_channel())
+    return RabbitBroker(
+        rabbitmq_url,
+        default_channel=publisher_channel(),
+        graceful_timeout=graceful_timeout,
+    )
 
 
 async def declare_topology(broker: RabbitBroker) -> None:
