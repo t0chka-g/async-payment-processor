@@ -20,10 +20,17 @@ class LocalWebhookReceiver:
 
     host: str = "127.0.0.1"
     status_code: int = 204
+    status_codes: list[int] | None = None
     drop_response: bool = False
     requests: list[RecordedWebhook] = field(default_factory=list)
     _server: asyncio.AbstractServer | None = None
     port: int = 0
+
+    def _next_status_code(self) -> int:
+        """Возвращает код ответа для текущего запроса"""
+        if self.status_codes:
+            return self.status_codes.pop(0)
+        return self.status_code
 
     @property
     def url(self) -> str:
@@ -71,9 +78,14 @@ class LocalWebhookReceiver:
                 writer.close()
                 await writer.wait_closed()
                 return
-            reason = "No Content" if self.status_code == 204 else "OK"
+            status_code = self._next_status_code()
+            reason = "No Content" if status_code == 204 else "OK"
+            if status_code >= 500:
+                reason = "Service Unavailable"
+            elif status_code >= 400:
+                reason = "Error"
             response = (
-                f"HTTP/1.1 {self.status_code} {reason}\r\n"
+                f"HTTP/1.1 {status_code} {reason}\r\n"
                 "Content-Length: 0\r\n"
                 "Connection: close\r\n"
                 "\r\n"
@@ -90,11 +102,13 @@ class LocalWebhookReceiver:
 async def running_webhook_receiver(
     *,
     status_code: int = 204,
+    status_codes: list[int] | None = None,
     drop_response: bool = False,
 ) -> AsyncIterator[LocalWebhookReceiver]:
     """Поднимает локальный получатель на время теста"""
     receiver = LocalWebhookReceiver(
         status_code=status_code,
+        status_codes=None if status_codes is None else list(status_codes),
         drop_response=drop_response,
     )
     await receiver.start()

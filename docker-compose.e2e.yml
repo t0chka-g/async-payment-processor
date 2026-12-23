@@ -1,0 +1,42 @@
+services:
+  webhook:
+    image: python:3.12-slim
+    command:
+      [
+        "python",
+        "-c",
+        "from http.server import BaseHTTPRequestHandler, HTTPServer\nclass H(BaseHTTPRequestHandler):\n    def do_GET(self):\n        self.send_response(204)\n        self.end_headers()\n    def do_POST(self):\n        length = int(self.headers.get('Content-Length', '0'))\n        self.rfile.read(length)\n        self.send_response(204)\n        self.end_headers()\n    def log_message(self, format, *args):\n        return\nHTTPServer(('0.0.0.0', 8080), H).serve_forever()",
+      ]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=2)",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    environment:
+      APP_ENV: test
+      WEBHOOK_ALLOW_HTTP: "true"
+      WEBHOOK_ALLOWED_HOSTS: webhook,127.0.0.1
+      GATEWAY_MIN_DELAY: "0"
+      GATEWAY_MAX_DELAY: "0"
+      GATEWAY_SUCCESS_RATE: "1"
+
+  consumer:
+    environment:
+      APP_ENV: test
+      WEBHOOK_ALLOW_HTTP: "true"
+      WEBHOOK_ALLOWED_HOSTS: webhook,127.0.0.1
+      GATEWAY_MIN_DELAY: "0"
+      GATEWAY_MAX_DELAY: "0"
+      GATEWAY_SUCCESS_RATE: "1"
+      PROCESSING_LEASE_TTL: "8"
+    depends_on:
+      webhook:
+        condition: service_started
