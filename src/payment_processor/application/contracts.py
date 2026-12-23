@@ -49,6 +49,7 @@ class OutboxInsert:
     routing_key: str
     correlation_id: UUID
     deduplication_key: str
+    available_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +89,7 @@ class ProcessingDisposition(StrEnum):
     NOT_ELIGIBLE = "not_eligible"
     MISSING = "missing"
     STALE = "stale"
+    RETRY_SCHEDULED = "retry_scheduled"
 
 
 _ACKABLE_DISPOSITIONS = frozenset(
@@ -97,6 +99,7 @@ _ACKABLE_DISPOSITIONS = frozenset(
         ProcessingDisposition.EXHAUSTED,
         ProcessingDisposition.RETRY_NOT_DUE,
         ProcessingDisposition.ACTIVE_OWNER,
+        ProcessingDisposition.RETRY_SCHEDULED,
     }
 )
 
@@ -132,6 +135,7 @@ class WebhookDisposition(StrEnum):
     NOT_TERMINAL = "not_terminal"
     MISSING = "missing"
     STALE = "stale"
+    RETRY_SCHEDULED = "retry_scheduled"
 
 
 _WEBHOOK_ACKABLE_DISPOSITIONS = frozenset(
@@ -139,6 +143,9 @@ _WEBHOOK_ACKABLE_DISPOSITIONS = frozenset(
         WebhookDisposition.DELIVERED,
         WebhookDisposition.ALREADY_DELIVERED,
         WebhookDisposition.EXHAUSTED,
+        WebhookDisposition.RETRY_NOT_DUE,
+        WebhookDisposition.ACTIVE_OWNER,
+        WebhookDisposition.RETRY_SCHEDULED,
     }
 )
 
@@ -154,7 +161,7 @@ class WebhookDeliveryResult:
 
     @property
     def ack_allowed(self) -> bool:
-        """Показывает, что webhook достиг durable терминального состояния"""
+        """Показывает, что webhook завершен либо продолжение уже durable"""
         return self.disposition in _WEBHOOK_ACKABLE_DISPOSITIONS
 
 

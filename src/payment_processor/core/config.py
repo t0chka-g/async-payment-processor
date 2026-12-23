@@ -69,6 +69,7 @@ class Settings(BaseSettings):
     processing_lease_ttl: float = Field(default=30.0, gt=0)
     webhook_lease_ttl: float = Field(default=30.0, gt=0)
     recovery_poll_interval: float = Field(default=5.0, gt=0)
+    recovery_batch_size: int = Field(default=50, ge=1)
     consumer_concurrency: int = Field(default=4, ge=1)
     consumer_prefetch: int = Field(default=8, ge=1)
     retry_base_delay: float = Field(default=2.0, gt=0)

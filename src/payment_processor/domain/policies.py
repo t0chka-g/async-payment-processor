@@ -26,6 +26,8 @@ ERROR_WEBHOOK_HTTP_3XX = "webhook_http_3xx"
 ERROR_FORBIDDEN_WEBHOOK_DESTINATION = "forbidden_webhook_destination"
 ERROR_INVALID_EVENT_SCHEMA = "invalid_event_schema"
 ERROR_UNSUPPORTED_EVENT_VERSION = "unsupported_event_version"
+ERROR_PAYMENT_MISSING = "payment_missing"
+ERROR_INVALID_WEBHOOK_NOTIFICATION = "invalid_webhook_notification"
 
 _ERROR_CATEGORIES: dict[str, ErrorCategory] = {
     ERROR_GATEWAY_DECLINED: ErrorCategory.BUSINESS,
@@ -42,6 +44,8 @@ _ERROR_CATEGORIES: dict[str, ErrorCategory] = {
     ERROR_FORBIDDEN_WEBHOOK_DESTINATION: ErrorCategory.PERMANENT,
     ERROR_INVALID_EVENT_SCHEMA: ErrorCategory.PERMANENT,
     ERROR_UNSUPPORTED_EVENT_VERSION: ErrorCategory.PERMANENT,
+    ERROR_PAYMENT_MISSING: ErrorCategory.PERMANENT,
+    ERROR_INVALID_WEBHOOK_NOTIFICATION: ErrorCategory.PERMANENT,
 }
 
 

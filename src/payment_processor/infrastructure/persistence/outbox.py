@@ -104,6 +104,23 @@ class OutboxRepository:
             return None
         return _event_from_model(row)
 
+    async def has_unpublished_event(
+        self,
+        aggregate_id: UUID,
+        event_types: tuple[str, ...],
+    ) -> bool:
+        """Показывает, что у платежа есть неопубликованное continuation-событие"""
+        row = await self._session.scalar(
+            select(OutboxModel.id)
+            .where(
+                OutboxModel.aggregate_id == aggregate_id,
+                OutboxModel.published_at.is_(None),
+                OutboxModel.event_type.in_(event_types),
+            )
+            .limit(1)
+        )
+        return row is not None
+
     async def get_by_deduplication_key(
         self,
         deduplication_key: str,

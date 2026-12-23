@@ -8,7 +8,11 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from payment_processor.application.events import InvalidEvent, parse_event_envelope
+from payment_processor.application.events import (
+    DEAD_EVENT_TYPES,
+    InvalidEvent,
+    parse_event_envelope,
+)
 from payment_processor.core.config import Settings
 from payment_processor.domain.policies import outbox_retry_delay_seconds
 from payment_processor.infrastructure.messaging.publisher import (
@@ -118,10 +122,14 @@ class OutboxPublisherLoop:
         if token is None:
             return
         try:
-            envelope = parse_event_envelope(event.payload)
-            if envelope.event_id != event.id:
-                raise InvalidEvent("Envelope event_id must match Outbox id")
-            await self._publisher.publish(envelope)
+            if event.event_type in {item.value for item in DEAD_EVENT_TYPES}:
+                _validate_dead_letter_payload(event.payload, event.id)
+                await self._publisher.publish_dead_letter(event.payload)
+            else:
+                envelope = parse_event_envelope(event.payload)
+                if envelope.event_id != event.id:
+                    raise InvalidEvent("Envelope event_id must match Outbox id")
+                await self._publisher.publish(envelope)
         except (InvalidEvent, PublicationFailed) as exc:
             await self._schedule_failure(event.id, token, event.publish_attempts, exc)
             return
@@ -200,3 +208,16 @@ class OutboxPublisherLoop:
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+
+
+def _validate_dead_letter_payload(payload: dict[str, object], event_id: UUID) -> None:
+    """Проверяет минимальный контракт диагностического DLQ payload"""
+    raw_event_id = payload.get("event_id")
+    if raw_event_id != str(event_id):
+        raise InvalidEvent("Dead letter event_id must match Outbox id")
+    if not isinstance(payload.get("operation"), str):
+        raise InvalidEvent("Dead letter operation must be a string")
+    if not isinstance(payload.get("error_code"), str):
+        raise InvalidEvent("Dead letter error_code must be a string")
+    if not isinstance(payload.get("error_category"), str):
+        raise InvalidEvent("Dead letter error_category is required")

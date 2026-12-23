@@ -77,6 +77,77 @@ class MemoryWebhookPayments:
         )
         return True
 
+    async def schedule_webhook_retry(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+        delay_seconds: float,
+        error_code: str,
+    ) -> bool:
+        if (
+            self.payment.webhook_token != token
+            or self.payment.webhook_generation != generation
+        ):
+            return False
+        self.payment = replace(
+            self.payment,
+            webhook_token=None,
+            webhook_lease_until=None,
+            webhook_next_attempt_at=datetime.now(UTC)
+            + timedelta(seconds=delay_seconds),
+            webhook_last_error_code=error_code,
+        )
+        return True
+
+    async def exhaust_webhook(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+        error_code: str,
+        error_category: str,
+        original_event_type: str,
+        original_event_version: int,
+    ) -> bool:
+        if (
+            self.payment.webhook_token != token
+            or self.payment.webhook_generation != generation
+        ):
+            return False
+        self.payment = replace(
+            self.payment,
+            webhook_status=WebhookStatus.EXHAUSTED,
+            webhook_token=None,
+            webhook_lease_until=None,
+            webhook_next_attempt_at=None,
+            webhook_last_error_code=error_code,
+        )
+        return True
+
+    async def exhaust_webhook_if_unowned(
+        self,
+        payment_id: UUID,
+        *,
+        error_code: str,
+        error_category: str,
+        original_event_type: str,
+        original_event_version: int,
+        max_attempts: int,
+    ) -> bool:
+        if self.payment.webhook_attempts < max_attempts:
+            return False
+        self.payment = replace(
+            self.payment,
+            webhook_status=WebhookStatus.EXHAUSTED,
+            webhook_token=None,
+            webhook_lease_until=None,
+            webhook_last_error_code=error_code,
+        )
+        return True
+
 
 class ScriptedSender:
     """Возвращает заранее заданный HTTP-исход и сохраняет payload"""
@@ -160,11 +231,12 @@ async def test_failed_delivery_does_not_change_payment_status() -> None:
         payment.id
     )
 
-    assert result.disposition is WebhookDisposition.FAILED
-    assert result.ack_allowed is False
+    assert result.disposition is WebhookDisposition.RETRY_SCHEDULED
+    assert result.ack_allowed is True
     assert store.finalized is False
     assert store.payment.status is PaymentStatus.FAILED
     assert store.payment.webhook_status is WebhookStatus.PENDING
+    assert store.payment.webhook_last_error_code == "webhook_http_5xx"
 
 
 async def test_already_delivered_notification_is_skipped() -> None:
@@ -192,5 +264,5 @@ async def test_retry_deadline_blocks_delivery() -> None:
     )
 
     assert result.disposition is WebhookDisposition.RETRY_NOT_DUE
-    assert result.ack_allowed is False
+    assert result.ack_allowed is True
     assert sender.bodies == []

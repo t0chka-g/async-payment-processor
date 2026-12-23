@@ -25,6 +25,7 @@ class PaymentConsumer:
         *,
         prefetch: int,
         concurrency: int,
+        requeue_backoff_seconds: float = 1.0,
     ) -> None:
         if prefetch < 1:
             raise ValueError("prefetch must be >= 1")
@@ -32,9 +33,12 @@ class PaymentConsumer:
             raise ValueError("concurrency must be >= 1")
         if prefetch < concurrency:
             raise ValueError("prefetch must be >= concurrency")
+        if requeue_backoff_seconds < 0:
+            raise ValueError("requeue_backoff_seconds must be >= 0")
         self._handler = handler
         self._prefetch = prefetch
         self._limit = asyncio.Semaphore(concurrency)
+        self._requeue_backoff_seconds = requeue_backoff_seconds
         self._registered = False
 
     def register(self, broker: RabbitBroker) -> None:
@@ -71,10 +75,27 @@ class PaymentConsumer:
                     "payment.event.handler_failed",
                     extra={"operation": "consume_event"},
                 )
+                await self._requeue_with_backoff(message)
                 return
 
             if result.acknowledge:
                 await message.ack()
+                return
+            await self._requeue_with_backoff(message)
+
+    async def _requeue_with_backoff(self, message: RabbitMessage) -> None:
+        """Возвращает сообщение в очередь после паузы"""
+        try:
+            if self._requeue_backoff_seconds > 0:
+                await asyncio.sleep(self._requeue_backoff_seconds)
+            await message.nack(requeue=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception(
+                "payment.event.requeue_failed",
+                extra={"operation": "consume_event"},
+            )
 
 
 def _message_body(message: RabbitMessage) -> bytes:

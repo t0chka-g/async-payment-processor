@@ -191,6 +191,7 @@ async def consumer_runtime(
     settings = _settings(migrated_postgres, rabbitmq_url)
     gateway = ControllableGateway()
     payments = SqlAlchemyProcessingPayments(session_factory)
+    broker = create_rabbit_broker(rabbitmq_url, graceful_timeout=0.5)
     handler = HandlePaymentEvent(
         ProcessPayment(
             payments,
@@ -198,12 +199,16 @@ async def consumer_runtime(
             lease_ttl_seconds=settings.processing_lease_ttl,
         ),
         payments,
+        dead_letters=ConfirmedPublisher(
+            broker,
+            timeout_seconds=settings.outbox_publish_timeout,
+        ),
     )
-    broker = create_rabbit_broker(rabbitmq_url, graceful_timeout=0.5)
     consumer = PaymentConsumer(
         handler,
         prefetch=settings.consumer_prefetch,
         concurrency=settings.consumer_concurrency,
+        requeue_backoff_seconds=0.05,
     )
     consumer.register(broker)
     runtime = ConsumerRuntime(broker=broker, settings=settings, gateway=gateway)
@@ -311,7 +316,7 @@ async def test_duplicate_delivery_does_not_reprocess_terminal_payment(
     assert loaded.status is PaymentStatus.SUCCEEDED
     assert loaded.webhook_event_id == first.webhook_event_id
     await consumer_runtime.stop()
-    await _wait_requeued(rabbitmq_url, minimum=1)
+    assert await _queue_message_count(rabbitmq_url) == 0
 
 
 async def test_concurrent_messages_grant_one_processing_owner(
@@ -430,7 +435,7 @@ async def test_stale_fencing_token_cannot_overwrite_terminal_status(
         await _purge_main_queue(rabbitmq_url)
 
 
-async def test_invalid_envelope_is_not_acknowledged(
+async def test_invalid_envelope_is_acked_after_dlq(
     consumer_runtime: ConsumerRuntime,
     rabbitmq_url: str,
 ) -> None:
@@ -448,10 +453,10 @@ async def test_invalid_envelope_is_not_acknowledged(
     await asyncio.sleep(0.2)
     assert consumer_runtime.gateway.calls == []
     await consumer_runtime.stop()
-    await _wait_requeued(rabbitmq_url, minimum=1)
+    assert await _queue_message_count(rabbitmq_url) == 0
 
 
-async def test_processing_does_not_ack_before_webhook_continuation(
+async def test_processing_acks_after_durable_webhook_continuation(
     consumer_runtime: ConsumerRuntime,
     session_factory: async_sessionmaker[AsyncSession],
     rabbitmq_url: str,
@@ -465,7 +470,7 @@ async def test_processing_does_not_ack_before_webhook_continuation(
     await _wait_status(session_factory, payment_id, PaymentStatus.SUCCEEDED)
     assert consumer_runtime.gateway.calls == [payment_id]
     await consumer_runtime.stop()
-    await _wait_requeued(rabbitmq_url, minimum=1)
+    assert await _queue_message_count(rabbitmq_url) == 0
 
 
 async def test_cancellation_leaves_message_unacknowledged(

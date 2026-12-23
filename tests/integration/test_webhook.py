@@ -126,6 +126,23 @@ async def _expire_webhook_lease(
         )
 
 
+async def _expire_webhook_retry_gate(
+    session_factory: async_sessionmaker[AsyncSession],
+    payment_id: UUID,
+) -> None:
+    async with transaction_scope(session_factory) as session:
+        await session.execute(
+            text(
+                """
+                UPDATE payments
+                SET webhook_next_attempt_at = clock_timestamp() - interval '1 second'
+                WHERE id = :payment_id
+                """
+            ),
+            {"payment_id": payment_id},
+        )
+
+
 def _deliverer(
     session_factory: async_sessionmaker[AsyncSession],
     client: WebhookHttpClient,
@@ -276,16 +293,17 @@ async def test_lost_http_response_retries_same_event(
             first = await deliverer.execute(payment_id)
             pending = await _load(session_factory, payment_id)
             receiver.drop_response = False
-            await _expire_webhook_lease(session_factory, payment_id)
+            await _expire_webhook_retry_gate(session_factory, payment_id)
             second = await deliverer.execute(payment_id)
         finally:
             await client.aclose()
 
     loaded = await _load(session_factory, payment_id)
-    assert first.disposition is WebhookDisposition.FAILED
-    assert first.ack_allowed is False
+    assert first.disposition is WebhookDisposition.RETRY_SCHEDULED
+    assert first.ack_allowed is True
     assert pending.status is PaymentStatus.SUCCEEDED
     assert pending.webhook_status is WebhookStatus.PENDING
+    assert pending.webhook_next_attempt_at is not None
     assert second.disposition is WebhookDisposition.DELIVERED
     assert loaded.webhook_status is WebhookStatus.DELIVERED
     assert loaded.status is PaymentStatus.SUCCEEDED
@@ -323,10 +341,10 @@ async def test_forbidden_destination_does_not_change_payment_status(
         await client.aclose()
 
     loaded = await _load(session_factory, payment_id)
-    assert result.disposition is WebhookDisposition.FAILED
-    assert result.ack_allowed is False
+    assert result.disposition is WebhookDisposition.EXHAUSTED
+    assert result.ack_allowed is True
     assert loaded.status is PaymentStatus.SUCCEEDED
-    assert loaded.webhook_status is WebhookStatus.PENDING
+    assert loaded.webhook_status is WebhookStatus.EXHAUSTED
 
 
 async def _purge_main_queue(rabbitmq_url: str) -> None:

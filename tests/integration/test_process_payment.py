@@ -268,11 +268,12 @@ async def test_attempt_budget_blocks_new_processing(
     result = await _processor(session_factory, gateway).execute(payment_id)
     loaded = await _load(session_factory, payment_id)
 
-    assert result.disposition is ProcessingDisposition.NOT_ELIGIBLE
-    assert result.ack_allowed is False
+    assert result.disposition is ProcessingDisposition.EXHAUSTED
+    assert result.ack_allowed is True
     assert gateway.calls == []
     assert loaded.status is PaymentStatus.PENDING
     assert loaded.processing_attempts == 3
+    assert loaded.processing_exhausted_at is not None
 
 
 async def test_missing_payment_is_not_ackable(

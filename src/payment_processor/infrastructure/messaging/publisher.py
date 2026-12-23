@@ -1,6 +1,7 @@
 """Подтвержденная persistent-публикация с mandatory routing"""
 
 import asyncio
+import json
 
 from aiormq.exceptions import AMQPError, DeliveryError, PublishError
 from faststream.rabbit import RabbitBroker, RabbitExchange
@@ -55,6 +56,49 @@ class ConfirmedPublisher:
                     correlation_id=str(envelope.correlation_id),
                     content_type="application/json",
                     message_type=envelope.event_type.value,
+                )
+        except TimeoutError as exc:
+            raise PublicationFailed("Publication confirmation timed out") from exc
+        except (PublishError, DeliveryError) as exc:
+            raise PublicationFailed("Message was not routed or confirmed") from exc
+        except (AMQPError, OSError, ConnectionError) as exc:
+            raise PublicationFailed("Broker publication failed") from exc
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            raise PublicationFailed("Broker publication failed") from exc
+
+        if not isinstance(confirmation, Basic.Ack):
+            raise PublicationFailed("Publisher confirm was not acknowledged")
+
+    async def publish_dead_letter(self, payload: dict[str, object]) -> None:
+        """Публикует диагностический DLQ envelope с confirm и mandatory routing
+
+        Args:
+            payload: Диагностическое тело без секретов
+
+        Raises:
+            PublicationFailed: Если confirm отсутствует или маршрутизация не удалась
+        """
+        body = json.dumps(
+            payload,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        message_id = payload.get("event_id")
+        try:
+            async with asyncio.timeout(self._timeout_seconds):
+                confirmation = await self._broker.publish(
+                    body,
+                    exchange=DEAD_EXCHANGE,
+                    routing_key=DEAD_ROUTING_KEY,
+                    mandatory=True,
+                    persist=True,
+                    timeout=self._timeout_seconds,
+                    message_id=None if message_id is None else str(message_id),
+                    content_type="application/json",
+                    message_type="payment.dead",
                 )
         except TimeoutError as exc:
             raise PublicationFailed("Publication confirmation timed out") from exc

@@ -79,6 +79,42 @@ class ProcessingPayments(Protocol):
     ) -> bool:
         """Фиксирует терминальный результат при совпадении fencing"""
 
+    async def schedule_processing_retry(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+        delay_seconds: float,
+        error_code: str,
+    ) -> bool:
+        """Атомарно ставит retry-gate и Outbox retry-событие"""
+
+    async def exhaust_processing(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+        error_code: str,
+        error_category: str,
+        original_event_type: str,
+        original_event_version: int,
+    ) -> bool:
+        """Атомарно фиксирует exhaustion процессинга и DLQ Outbox-событие"""
+
+    async def exhaust_processing_if_unowned(
+        self,
+        payment_id: UUID,
+        *,
+        error_code: str,
+        error_category: str,
+        original_event_type: str,
+        original_event_version: int,
+        max_attempts: int,
+    ) -> bool:
+        """Исчерпывает процессинг без действующего владельца и пишет DLQ"""
+
 
 class PaymentGateway(Protocol):
     """Эмуляция платежного шлюза вне транзакции"""
@@ -112,6 +148,59 @@ class WebhookPayments(Protocol):
         generation: int,
     ) -> bool:
         """Фиксирует успешную доставку при совпадении fencing"""
+
+    async def schedule_webhook_retry(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+        delay_seconds: float,
+        error_code: str,
+    ) -> bool:
+        """Атомарно ставит webhook retry-gate и Outbox retry-событие"""
+
+    async def exhaust_webhook(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+        error_code: str,
+        error_category: str,
+        original_event_type: str,
+        original_event_version: int,
+    ) -> bool:
+        """Атомарно фиксирует exhaustion webhook и DLQ Outbox-событие"""
+
+    async def exhaust_webhook_if_unowned(
+        self,
+        payment_id: UUID,
+        *,
+        error_code: str,
+        error_category: str,
+        original_event_type: str,
+        original_event_version: int,
+        max_attempts: int,
+    ) -> bool:
+        """Исчерпывает webhook без действующего владельца и пишет DLQ"""
+
+
+class DeadLetterPublisher(Protocol):
+    """Подтвержденная прямая публикация диагностического DLQ-сообщения"""
+
+    async def publish_dead_letter(self, payload: dict[str, object]) -> None:
+        """Публикует DLQ envelope и ждет publisher confirm"""
+
+
+class RecoveryStore(Protocol):
+    """Выборка и транзакционное восстановление незавершенных операций"""
+
+    async def list_recovery_candidate_ids(self, *, batch_size: int) -> list[UUID]:
+        """Возвращает ограниченную пачку кандидатов recovery"""
+
+    async def recover_payment(self, payment_id: UUID, *, max_attempts: int) -> bool:
+        """Блокирует платеж и атомарно планирует continuation либо DLQ"""
 
 
 class WebhookSender(Protocol):

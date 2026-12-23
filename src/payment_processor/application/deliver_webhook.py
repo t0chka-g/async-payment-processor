@@ -7,6 +7,7 @@ from payment_processor.application.contracts import (
     WebhookDeliveryResult,
     WebhookDisposition,
 )
+from payment_processor.application.events import SUPPORTED_EVENT_VERSION, EventType
 from payment_processor.application.ports import WebhookPayments, WebhookSender
 from payment_processor.application.webhook_contract import (
     InvalidWebhookNotification,
@@ -14,11 +15,16 @@ from payment_processor.application.webhook_contract import (
 )
 from payment_processor.core.logging import bind_correlation_context
 from payment_processor.domain.entities import Payment
-from payment_processor.domain.enums import WebhookStatus
+from payment_processor.domain.enums import ErrorCategory, WebhookStatus
 from payment_processor.domain.policies import (
+    ERROR_INVALID_WEBHOOK_NOTIFICATION,
+    ERROR_WEBHOOK_TIMEOUT,
     MAX_ATTEMPTS,
+    classify_error,
+    has_remaining_attempts,
     lease_is_active,
     retry_deadline_reached,
+    retry_delay_seconds,
 )
 from payment_processor.domain.transitions import is_terminal_payment_status
 
@@ -35,11 +41,17 @@ class DeliverWebhook:
         *,
         lease_ttl_seconds: float,
         max_attempts: int = MAX_ATTEMPTS,
+        retry_base_delay: float = 2.0,
+        original_event_type: str = EventType.WEBHOOK_RETRY.value,
+        original_event_version: int = SUPPORTED_EVENT_VERSION,
     ) -> None:
         self._payments = payments
         self._sender = sender
         self._lease_ttl_seconds = lease_ttl_seconds
         self._max_attempts = max_attempts
+        self._retry_base_delay = retry_base_delay
+        self._original_event_type = original_event_type
+        self._original_event_version = original_event_version
 
     async def execute(self, payment_id: UUID) -> WebhookDeliveryResult:
         """Проверяет eligibility, отправляет webhook и сохраняет успешный результат
@@ -107,11 +119,13 @@ class DeliverWebhook:
             try:
                 notification = build_webhook_notification(current)
             except InvalidWebhookNotification:
-                return WebhookDeliveryResult(
-                    payment_id=payment.id,
-                    disposition=WebhookDisposition.FAILED,
+                return await self._schedule_failure(
+                    payment.id,
+                    token=lease.token,
+                    generation=lease.generation,
+                    attempts=lease.attempts,
+                    error_code=ERROR_INVALID_WEBHOOK_NOTIFICATION,
                     webhook_event_id=current.webhook_event_id,
-                    error_code="invalid_webhook_notification",
                 )
 
             http_result = await self._sender.send(
@@ -128,11 +142,13 @@ class DeliverWebhook:
                         "error_code": http_result.error_code,
                     },
                 )
-                return WebhookDeliveryResult(
-                    payment_id=payment.id,
-                    disposition=WebhookDisposition.FAILED,
+                return await self._schedule_failure(
+                    payment.id,
+                    token=lease.token,
+                    generation=lease.generation,
+                    attempts=lease.attempts,
+                    error_code=http_result.error_code or ERROR_WEBHOOK_TIMEOUT,
                     webhook_event_id=notification.event_id,
-                    error_code=http_result.error_code,
                 )
 
             committed = await self._payments.finalize_webhook_delivery(
@@ -205,6 +221,21 @@ class DeliverWebhook:
                 webhook_event_id=payment.webhook_event_id,
             )
         if payment.webhook_attempts >= self._max_attempts:
+            exhausted = await self._payments.exhaust_webhook_if_unowned(
+                payment.id,
+                error_code=payment.webhook_last_error_code or ERROR_WEBHOOK_TIMEOUT,
+                error_category=ErrorCategory.TRANSIENT.value,
+                original_event_type=self._original_event_type,
+                original_event_version=self._original_event_version,
+                max_attempts=self._max_attempts,
+            )
+            if exhausted:
+                logger.info("webhook.exhausted")
+                return WebhookDeliveryResult(
+                    payment_id=payment.id,
+                    disposition=WebhookDisposition.EXHAUSTED,
+                    webhook_event_id=payment.webhook_event_id,
+                )
             logger.info("webhook.skipped_budget")
             return WebhookDeliveryResult(
                 payment_id=payment.id,
@@ -212,6 +243,70 @@ class DeliverWebhook:
                 webhook_event_id=payment.webhook_event_id,
             )
         return None
+
+    async def _schedule_failure(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+        attempts: int,
+        error_code: str,
+        webhook_event_id: UUID | None,
+    ) -> WebhookDeliveryResult:
+        """Планирует retry либо exhaustion после ошибки доставки"""
+        try:
+            category = classify_error(error_code)
+        except ValueError:
+            category = ErrorCategory.TRANSIENT
+            error_code = ERROR_WEBHOOK_TIMEOUT
+
+        if category is ErrorCategory.PERMANENT or not has_remaining_attempts(
+            attempts,
+            self._max_attempts,
+        ):
+            committed = await self._payments.exhaust_webhook(
+                payment_id,
+                token=token,
+                generation=generation,
+                error_code=error_code,
+                error_category=category.value,
+                original_event_type=self._original_event_type,
+                original_event_version=self._original_event_version,
+            )
+            if not committed:
+                return await self._discard_stale_result(payment_id)
+            logger.info(
+                "webhook.exhausted",
+                extra={"attempt": attempts, "generation": generation},
+            )
+            return WebhookDeliveryResult(
+                payment_id=payment_id,
+                disposition=WebhookDisposition.EXHAUSTED,
+                webhook_event_id=webhook_event_id,
+                error_code=error_code,
+            )
+
+        delay = retry_delay_seconds(attempts, self._retry_base_delay)
+        committed = await self._payments.schedule_webhook_retry(
+            payment_id,
+            token=token,
+            generation=generation,
+            delay_seconds=delay,
+            error_code=error_code,
+        )
+        if not committed:
+            return await self._discard_stale_result(payment_id)
+        logger.info(
+            "webhook.retry_scheduled",
+            extra={"attempt": attempts, "generation": generation},
+        )
+        return WebhookDeliveryResult(
+            payment_id=payment_id,
+            disposition=WebhookDisposition.RETRY_SCHEDULED,
+            webhook_event_id=webhook_event_id,
+            error_code=error_code,
+        )
 
     async def _discard_stale_result(self, payment_id: UUID) -> WebhookDeliveryResult:
         """Отбрасывает результат с устаревшим fencing и перечитывает состояние"""

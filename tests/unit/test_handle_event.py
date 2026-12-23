@@ -58,6 +58,19 @@ class MemoryPayments:
         return self.payment
 
 
+class RecordingDeadLetters:
+    """Запоминает подтвержденные DLQ публикации"""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.payloads: list[dict[str, object]] = []
+        self.fail = fail
+
+    async def publish_dead_letter(self, payload: dict[str, object]) -> None:
+        if self.fail:
+            raise RuntimeError("dlq unavailable")
+        self.payloads.append(payload)
+
+
 def _payment(
     *,
     status: PaymentStatus = PaymentStatus.SUCCEEDED,
@@ -112,11 +125,16 @@ def _raw(payment_id: UUID, event_type: EventType = EventType.PAYMENT_CREATED) ->
 def _handler(
     processor: ScriptedProcessor,
     payment: Payment | None,
+    dead_letters: RecordingDeadLetters | None = None,
 ) -> HandlePaymentEvent:
-    return HandlePaymentEvent(processor, MemoryPayments(payment))  # type: ignore[arg-type]
+    return HandlePaymentEvent(
+        processor,  # type: ignore[arg-type]
+        MemoryPayments(payment),  # type: ignore[arg-type]
+        dead_letters=dead_letters,  # type: ignore[arg-type]
+    )
 
 
-async def test_invalid_envelope_is_not_acknowledged() -> None:
+async def test_invalid_envelope_is_not_acknowledged_without_dlq() -> None:
     processor = ScriptedProcessor(
         ProcessingResult(
             payment_id=uuid4(), disposition=ProcessingDisposition.COMPLETED
@@ -125,6 +143,20 @@ async def test_invalid_envelope_is_not_acknowledged() -> None:
     result = await _handler(processor, None).execute(b"{not-json")
     assert result.acknowledge is False
     assert processor.calls == []
+
+
+async def test_invalid_envelope_acks_after_confirmed_dlq() -> None:
+    processor = ScriptedProcessor(
+        ProcessingResult(
+            payment_id=uuid4(), disposition=ProcessingDisposition.COMPLETED
+        )
+    )
+    dead_letters = RecordingDeadLetters()
+    result = await _handler(processor, None, dead_letters).execute(b"{not-json")
+    assert result.acknowledge is True
+    assert processor.calls == []
+    assert dead_letters.payloads[0]["error_code"] == "invalid_event_schema"
+    assert "api_key" not in dead_letters.payloads[0]
 
 
 async def test_webhook_retry_does_not_start_processing() -> None:
@@ -138,7 +170,7 @@ async def test_webhook_retry_does_not_start_processing() -> None:
     result = await _handler(processor, payment).execute(
         _raw(payment.id, EventType.WEBHOOK_RETRY)
     )
-    assert result.acknowledge is False
+    assert result.acknowledge is True
     assert processor.calls == []
 
 
@@ -206,7 +238,7 @@ async def test_failed_webhook_is_not_acknowledged() -> None:
     deliverer = ScriptedDeliverer(
         WebhookDeliveryResult(
             payment_id=payment.id,
-            disposition=WebhookDisposition.FAILED,
+            disposition=WebhookDisposition.RETRY_SCHEDULED,
             error_code="webhook_http_5xx",
         )
     )
@@ -216,7 +248,7 @@ async def test_failed_webhook_is_not_acknowledged() -> None:
         deliverer,  # type: ignore[arg-type]
     )
     result = await handler.execute(_raw(payment.id))
-    assert result.acknowledge is False
+    assert result.acknowledge is True
     assert deliverer.calls == [payment.id]
 
 
@@ -228,14 +260,16 @@ async def test_dead_event_is_not_treated_as_work() -> None:
             disposition=ProcessingDisposition.COMPLETED,
         )
     )
-    result = await _handler(processor, payment).execute(
+    dead_letters = RecordingDeadLetters()
+    result = await _handler(processor, payment, dead_letters).execute(
         _raw(payment.id, EventType.PROCESSING_DEAD)
     )
-    assert result.acknowledge is False
+    assert result.acknowledge is True
     assert processor.calls == []
+    assert dead_letters.payloads
 
 
-async def test_completed_pending_webhook_is_not_acknowledged() -> None:
+async def test_completed_pending_webhook_is_acknowledged_as_continuation() -> None:
     payment = _payment(webhook_status=WebhookStatus.PENDING)
     processor = ScriptedProcessor(
         ProcessingResult(
@@ -245,7 +279,7 @@ async def test_completed_pending_webhook_is_not_acknowledged() -> None:
         )
     )
     result = await _handler(processor, payment).execute(_raw(payment.id))
-    assert result.acknowledge is False
+    assert result.acknowledge is True
     assert processor.calls == [payment.id]
 
 
@@ -275,12 +309,20 @@ async def test_exhausted_processing_can_be_acknowledged() -> None:
     assert result.acknowledge is True
 
 
-async def test_skip_without_recovery_is_not_acknowledged() -> None:
+async def test_skip_acks_only_with_durable_continuation() -> None:
     payment = _payment(status=PaymentStatus.PENDING)
     for disposition in (
         ProcessingDisposition.RETRY_NOT_DUE,
         ProcessingDisposition.ACTIVE_OWNER,
-        ProcessingDisposition.MISSING,
+        ProcessingDisposition.RETRY_SCHEDULED,
+    ):
+        processor = ScriptedProcessor(
+            ProcessingResult(payment_id=payment.id, disposition=disposition)
+        )
+        result = await _handler(processor, payment).execute(_raw(payment.id))
+        assert result.acknowledge is True
+
+    for disposition in (
         ProcessingDisposition.NOT_ELIGIBLE,
         ProcessingDisposition.STALE,
     ):
