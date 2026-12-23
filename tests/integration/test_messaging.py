@@ -34,7 +34,7 @@ from payment_processor.infrastructure.persistence.payments import PaymentReposit
 from payment_processor.infrastructure.persistence.session import transaction_scope
 from payment_processor.workers.outbox_loop import OutboxPublisherLoop
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.resilience]
 
 
 @pytest.fixture

@@ -37,6 +37,93 @@ services:
       retries: 12
       start_period: 20s
 
+  migrate:
+    build: .
+    image: async-payment-processor:local
+    command:
+      ["python", "-m", "payment_processor.infrastructure.persistence.migrate"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    build: .
+    image: async-payment-processor:local
+    command:
+      [
+        "uvicorn",
+        "payment_processor.bootstrap:create_api_app",
+        "--factory",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+      ]
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      API_KEY: ${API_KEY:-local-dev-only-api-key}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-payments}:${RABBITMQ_DEFAULT_PASS:-payments}@rabbitmq:5672/
+      GATEWAY_SEED: ${GATEWAY_SEED:-local-dev-gateway-seed}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      WEBHOOK_ALLOW_HTTP: ${WEBHOOK_ALLOW_HTTP:-false}
+      WEBHOOK_ALLOWED_HOSTS: ${WEBHOOK_ALLOWED_HOSTS:-}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    stop_grace_period: 15s
+    mem_limit: 512m
+
+  consumer:
+    build: .
+    image: async-payment-processor:local
+    command: ["python", "-m", "payment_processor.workers.main"]
+    environment:
+      APP_ENV: ${APP_ENV:-local}
+      API_KEY: ${API_KEY:-local-dev-only-api-key}
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-payments}:${POSTGRES_PASSWORD:-payments}@postgres:5432/${POSTGRES_DB:-payments}
+      RABBITMQ_URL: amqp://${RABBITMQ_DEFAULT_USER:-payments}:${RABBITMQ_DEFAULT_PASS:-payments}@rabbitmq:5672/
+      GATEWAY_SEED: ${GATEWAY_SEED:-local-dev-gateway-seed}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      WEBHOOK_ALLOW_HTTP: ${WEBHOOK_ALLOW_HTTP:-false}
+      WEBHOOK_ALLOWED_HOSTS: ${WEBHOOK_ALLOWED_HOSTS:-}
+      SHUTDOWN_DEADLINE: ${SHUTDOWN_DEADLINE:-30}
+      WORKER_READY_FILE: /tmp/payment-processor-worker.ready
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "payment_processor.workers.probe"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 15s
+    stop_grace_period: 40s
+    mem_limit: 512m
+
 volumes:
   postgres_data:
   rabbitmq_data:

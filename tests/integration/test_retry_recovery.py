@@ -52,7 +52,7 @@ from payment_processor.infrastructure.webhook.client import WebhookHttpClient
 from payment_processor.workers.outbox_loop import OutboxPublisherLoop
 from payment_processor.workers.recovery_loop import RecoveryLoop
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.resilience]
 
 
 class FailingGateway:

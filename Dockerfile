@@ -15,8 +15,12 @@ RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin appuser
 
 COPY pyproject.toml uv.lock ./
 COPY src ./src
+COPY alembic.ini ./
+COPY migrations ./migrations
 
 RUN uv sync --locked --no-dev --no-editable \
     && chown -R appuser:appuser /app
 
 USER appuser
+
+EXPOSE 8000

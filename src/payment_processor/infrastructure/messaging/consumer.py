@@ -40,6 +40,10 @@ class PaymentConsumer:
         self._limit = asyncio.Semaphore(concurrency)
         self._requeue_backoff_seconds = requeue_backoff_seconds
         self._registered = False
+        self._accepting = True
+        self._inflight = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
 
     def register(self, broker: RabbitBroker) -> None:
         """Регистрирует единственный subscriber до запуска broker
@@ -62,26 +66,61 @@ class PaymentConsumer:
         subscriber(self._consume)
         self._registered = True
 
+    def request_stop(self) -> None:
+        """Запрещает обработку новых сообщений"""
+        self._accepting = False
+
+    async def drain(self, timeout_seconds: float) -> bool:
+        """Ждет завершения активных обработчиков в пределах timeout
+
+        Args:
+            timeout_seconds: Максимальное время ожидания
+
+        Returns:
+            True, если активных обработчиков не осталось
+        """
+        if timeout_seconds < 0:
+            raise ValueError("timeout_seconds must be >= 0")
+        if self._inflight == 0:
+            return True
+        try:
+            await asyncio.wait_for(self._idle.wait(), timeout=timeout_seconds)
+        except TimeoutError:
+            return False
+        return True
+
     async def _consume(self, message: RabbitMessage) -> None:
         """Обрабатывает сообщение и подтверждает его только после durable решения"""
-        async with self._limit:
-            try:
-                raw = _message_body(message)
-                result = await self._handler.execute(raw)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception(
-                    "payment.event.handler_failed",
-                    extra={"operation": "consume_event"},
-                )
-                await self._requeue_with_backoff(message)
-                return
+        if not self._accepting:
+            return
 
-            if result.acknowledge:
-                await message.ack()
-                return
-            await self._requeue_with_backoff(message)
+        self._inflight += 1
+        self._idle.clear()
+        try:
+            async with self._limit:
+                if not self._accepting:
+                    return
+                try:
+                    raw = _message_body(message)
+                    result = await self._handler.execute(raw)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception(
+                        "payment.event.handler_failed",
+                        extra={"operation": "consume_event"},
+                    )
+                    await self._requeue_with_backoff(message)
+                    return
+
+                if result.acknowledge:
+                    await message.ack()
+                    return
+                await self._requeue_with_backoff(message)
+        finally:
+            self._inflight -= 1
+            if self._inflight == 0:
+                self._idle.set()
 
     async def _requeue_with_backoff(self, message: RabbitMessage) -> None:
         """Возвращает сообщение в очередь после паузы"""

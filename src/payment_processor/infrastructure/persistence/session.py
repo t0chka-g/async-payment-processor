@@ -35,6 +35,9 @@ def create_engine(database_url: str) -> AsyncEngine:
     return create_async_engine(
         normalize_database_url(database_url),
         pool_pre_ping=True,
+        pool_size=5,
+        max_overflow=5,
+        pool_timeout=30,
         isolation_level="READ COMMITTED",
     )
 
