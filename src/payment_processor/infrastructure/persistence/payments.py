@@ -1,6 +1,7 @@
 """Репозиторий платежей: чтение, идемпотентная вставка, lease и fencing"""
 
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -61,6 +62,13 @@ class PaymentRepository:
         if row is None:
             return None
         return payment_from_model(row)
+
+    async def current_timestamp(self) -> datetime:
+        """Возвращает clock_timestamp() PostgreSQL"""
+        value = await self._session.scalar(select(func.clock_timestamp()))
+        if not isinstance(value, datetime):
+            raise RuntimeError("PostgreSQL clock_timestamp() did not return datetime")
+        return value
 
     async def insert_idempotent(self, payment: NewPayment) -> Payment | None:
         """Вставляет платеж или возвращает None при конфликте ключа

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from enum import StrEnum
 from uuid import UUID
 
 from payment_processor.domain.enums import Currency, PaymentStatus, WebhookStatus
@@ -74,3 +75,51 @@ class PublicPayment:
     webhook_status: WebhookStatus
     created_at: datetime
     processed_at: datetime | None
+
+
+class ProcessingDisposition(StrEnum):
+    """Исход сценария процессинга для решения об ACK"""
+
+    COMPLETED = "completed"
+    ALREADY_TERMINAL = "already_terminal"
+    EXHAUSTED = "exhausted"
+    RETRY_NOT_DUE = "retry_not_due"
+    ACTIVE_OWNER = "active_owner"
+    NOT_ELIGIBLE = "not_eligible"
+    MISSING = "missing"
+    STALE = "stale"
+
+
+_ACKABLE_DISPOSITIONS = frozenset(
+    {
+        ProcessingDisposition.COMPLETED,
+        ProcessingDisposition.ALREADY_TERMINAL,
+        ProcessingDisposition.EXHAUSTED,
+        ProcessingDisposition.RETRY_NOT_DUE,
+        ProcessingDisposition.ACTIVE_OWNER,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessingLease:
+    """Владение processing-попыткой после атомарного захвата lease"""
+
+    token: UUID
+    generation: int
+    attempts: int
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessingResult:
+    """Результат сценария процессинга и допустимость подтверждения сообщения"""
+
+    payment_id: UUID
+    disposition: ProcessingDisposition
+    status: PaymentStatus | None = None
+    webhook_event_id: UUID | None = None
+
+    @property
+    def ack_allowed(self) -> bool:
+        """Показывает, что durable результат или безопасный skip уже зафиксированы"""
+        return self.disposition in _ACKABLE_DISPOSITIONS

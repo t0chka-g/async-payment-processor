@@ -2,13 +2,19 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from payment_processor.application.contracts import OutboxInsert, PaymentInsert
+from payment_processor.application.contracts import (
+    OutboxInsert,
+    PaymentInsert,
+    ProcessingLease,
+)
 from payment_processor.application.ports import OutboxStore, PaymentReader, PaymentStore
 from payment_processor.domain.entities import Payment
+from payment_processor.domain.enums import PaymentStatus
 from payment_processor.infrastructure.persistence.outbox import (
     NewOutboxEvent,
     OutboxEvent,
@@ -113,3 +119,59 @@ class SqlAlchemyPaymentReaderFactory:
         async with session_scope(self._session_factory) as session:
             reader: PaymentReader = PaymentStoreAdapter(PaymentRepository(session))
             yield reader
+
+
+class SqlAlchemyProcessingPayments:
+    """Короткие транзакции чтения, lease и fenced-финализации процессинга"""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def get_by_id(self, payment_id: UUID) -> Payment | None:
+        """Возвращает платеж по идентификатору"""
+        async with session_scope(self._session_factory) as session:
+            return await PaymentRepository(session).get_by_id(payment_id)
+
+    async def current_time(self) -> datetime:
+        """Возвращает авторитетное время PostgreSQL"""
+        async with session_scope(self._session_factory) as session:
+            return await PaymentRepository(session).current_timestamp()
+
+    async def acquire_processing_lease(
+        self,
+        payment_id: UUID,
+        *,
+        lease_ttl_seconds: float,
+    ) -> ProcessingLease | None:
+        """Фиксирует processing lease отдельной транзакцией"""
+        async with transaction_scope(self._session_factory) as session:
+            grant = await PaymentRepository(session).acquire_processing_lease(
+                payment_id,
+                lease_ttl_seconds=lease_ttl_seconds,
+            )
+        if grant is None:
+            return None
+        return ProcessingLease(
+            token=grant.token,
+            generation=grant.generation,
+            attempts=grant.attempts,
+        )
+
+    async def finalize_processing(
+        self,
+        payment_id: UUID,
+        *,
+        token: UUID,
+        generation: int,
+        result: PaymentStatus,
+        webhook_event_id: UUID,
+    ) -> bool:
+        """Фиксирует терминальный результат и pending webhook одной транзакцией"""
+        async with transaction_scope(self._session_factory) as session:
+            return await PaymentRepository(session).finalize_processing(
+                payment_id,
+                token=token,
+                generation=generation,
+                result=result,
+                webhook_event_id=webhook_event_id,
+            )
